@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, RecvTimeoutError, Receiver, Sender};
 
 use super::model::{
-    NewChild, ScanTree, FLAG_BROKEN, FLAG_MOUNT, FLAG_PARTIAL, FLAG_SYMLINK, FLAG_UNREADABLE,
+    NewChild, ScanTree, FLAG_BROKEN, FLAG_HARDLINK, FLAG_MOUNT, FLAG_PARTIAL, FLAG_SYMLINK, FLAG_UNREADABLE,
 };
 
 /// Knobs that control how a directory tree is walked.
@@ -130,6 +130,7 @@ pub fn run_scan(
 
     let (tx, rx) = unbounded::<DirTask>();
     let pending = Arc::new(AtomicU64::new(1));
+    // (dev, ino) of followed symlinked directories and hard-linked files.
     let visited = Arc::new(Mutex::new(HashSet::<(u64, u64)>::new()));
 
     let root_dev = fs::symlink_metadata(&options.root).ok().map(|m| m.dev());
@@ -298,6 +299,8 @@ fn process_directory(
         let mut is_dir = file_type.is_dir();
         let mut size = 0u64;
         let mut mtime = None;
+        // (dev, ino) of a regular file with more than one hard link.
+        let mut linked: Option<(u64, u64)> = None;
 
         if file_type.is_symlink() {
             flags |= FLAG_SYMLINK;
@@ -307,6 +310,9 @@ fn process_directory(
                         is_dir = target.is_dir();
                         size = if is_dir { 0 } else { target.len() };
                         mtime = target.modified().ok();
+                        if target.is_file() && target.nlink() > 1 {
+                            linked = Some((target.dev(), target.ino()));
+                        }
                     }
                     Err(_) => {
                         flags |= FLAG_BROKEN;
@@ -338,6 +344,9 @@ fn process_directory(
                 Ok(meta) => {
                     size = meta.len();
                     mtime = meta.modified().ok();
+                    if meta.is_file() && meta.nlink() > 1 {
+                        linked = Some((meta.dev(), meta.ino()));
+                    }
                 }
                 Err(err) => {
                     progress.errors.fetch_add(1, Ordering::Relaxed);
@@ -381,6 +390,14 @@ fn process_directory(
                         recurse = false;
                     }
                 }
+            }
+        }
+
+        if let Some(key) = linked {
+            // Count every inode once: later links are recorded with size 0.
+            if !visited.lock().expect("visited lock poisoned").insert(key) {
+                flags |= FLAG_HARDLINK;
+                size = 0;
             }
         }
 

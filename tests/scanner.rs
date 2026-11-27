@@ -370,3 +370,20 @@ fn cancellation_flag_is_observed_while_scanning() {
     let files = guard.node(guard.root).map(|n| n.file_count).unwrap_or(0);
     assert!(guard.cancelled || files >= 40);
 }
+
+#[test]
+fn hard_links_are_counted_once_and_are_not_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.bin"), vec![3u8; 1000]).unwrap();
+    fs::hard_link(root.join("a.bin"), root.join("b.bin")).unwrap();
+
+    let options = ScanOptions {
+        root: root.to_path_buf(),
+        ..Default::default()
+    };
+    let (tree, _) = scan(root, options);
+    assert_eq!(tree.node(tree.root).unwrap().size, 1000);
+    assert_eq!(tree.nodes.iter().filter(|n| n.is_hardlink()).count(), 1);
+    assert!(scour::fs::dupe::collect_candidates(&tree).is_empty());
+}

@@ -23,6 +23,9 @@ pub const FLAG_BROKEN: u8 = 1 << 4;
 pub const FLAG_PARTIAL: u8 = 1 << 5;
 /// Entry that was cleaned up during this session and no longer exists.
 pub const FLAG_REMOVED: u8 = 1 << 6;
+/// Hard link to an inode that was already counted elsewhere in the tree; its
+/// size is recorded as zero so every inode is counted once.
+pub const FLAG_HARDLINK: u8 = 1 << 7;
 
 /// A single filesystem entry (file, directory or symlink).
 #[derive(Debug, Clone)]
@@ -78,6 +81,11 @@ impl Node {
     /// True when the contents of this directory were not scanned.
     pub fn is_partial(&self) -> bool {
         self.flags & FLAG_PARTIAL != 0
+    }
+
+    /// True for an extra hard link of an inode counted elsewhere.
+    pub fn is_hardlink(&self) -> bool {
+        self.flags & FLAG_HARDLINK != 0
     }
 
     /// True when the entry was cleaned up and no longer exists on disk.

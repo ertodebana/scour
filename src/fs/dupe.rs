@@ -65,7 +65,9 @@ pub fn find_duplicates(
 pub fn collect_candidates(tree: &ScanTree) -> Vec<(u64, Vec<u32>)> {
     let mut by_size: HashMap<u64, Vec<u32>> = HashMap::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        if node.is_dir || node.is_symlink() {
+        // Extra hard links share the inode of a member already present, so
+        // they are the same file, not a duplicate of it.
+        if node.is_dir || node.is_symlink() || node.is_hardlink() {
             continue;
         }
         if node.size == 0 {
