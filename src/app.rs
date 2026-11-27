@@ -280,6 +280,8 @@ pub struct App {
     pub scan_started: Instant,
     /// Entries that a destructive confirmation is about to act on.
     pub pending_cleanup: Vec<u32>,
+    /// Whether duplicate detection was started for the current scan.
+    pub duplicates_started: bool,
     /// Set while a cleanup worker is running.
     pub cleanup_running: bool,
     /// Incremented by every scan; tags the results of background work.
@@ -324,6 +326,7 @@ impl App {
             tree_version: 0,
             scan_started: Instant::now(),
             pending_cleanup: Vec::new(),
+            duplicates_started: false,
             cleanup_running: false,
             generation: 0,
             tx,
@@ -548,6 +551,11 @@ impl App {
         self.offset = 0;
         self.rows_dirty = true;
         self.rebuild_rows();
+        // Hashing is expensive, so without --duplicates it only starts once
+        // the user asks for the duplicates view.
+        if view == View::Duplicates && self.phase == Phase::Ready && !self.duplicates_started {
+            self.start_duplicate_detection();
+        }
     }
 
     /// Step to the next or previous view.
@@ -956,10 +964,10 @@ impl App {
             KeyCode::Char('c') => self.clear_marks(),
             KeyCode::Char('r') => self.request_rescan(),
             KeyCode::Esc => {
-                if self.phase == Phase::Scanning {
-                    // The first escape stops the scan, the second one quits.
+                if self.phase != Phase::Ready {
+                    // Escape stops the running scan or hashing pass.
                     self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.status = Some(Status::warn("cancelling the scan…"));
+                    self.status = Some(Status::warn("cancelling…"));
                 } else if !self.search.is_empty() {
                     self.search.clear();
                     self.rows_dirty = true;
@@ -1203,7 +1211,9 @@ impl App {
                         issues
                     )));
                 }
-                self.start_duplicate_detection();
+                if self.settings.detect_duplicates || self.view == View::Duplicates {
+                    self.start_duplicate_detection();
+                }
             }
             Message::DuplicatesFinished { groups, .. } => {
                 self.phase = Phase::Ready;
@@ -1265,11 +1275,9 @@ impl App {
     }
 
     /// Start the duplicate detection pass over the current tree.
-    pub fn start_duplicate_detection(&self) {
+    pub fn start_duplicate_detection(&mut self) {
+        self.duplicates_started = true;
         let tx = self.tx.clone();
-        if !self.settings.detect_duplicates {
-            return;
-        }
         let tree = self.tree.lock().expect("tree lock poisoned");
         let candidates = dupe::collect_candidates(&tree);
         let paths = dupe::build_candidate_paths(&tree, &candidates);
@@ -1278,6 +1286,7 @@ impl App {
         if candidates.is_empty() {
             return;
         }
+        self.phase = Phase::Hashing;
 
         let cancel = Arc::clone(&self.cancel);
         let progress = Arc::clone(&self.hash_progress);

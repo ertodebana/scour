@@ -105,7 +105,7 @@ scour --help              full option list
 | `--cross-device` | descend into directories on other filesystems |
 | `--no-hidden` | skip hidden files and directories |
 | `--apparent-size` | report apparent file sizes instead of disk usage (the default) |
-| `--no-duplicates` | skip the duplicate detection pass |
+| `--duplicates` | hash for duplicates right after the scan (otherwise only when the duplicates view is opened) |
 | `--quick-hash` | hash only the head and tail of large files (faster, may produce false positives) |
 | `--trash-dir <DIR>` | where the reversible cleanup action puts entries |
 | `--largest` | open with the largest-files view |
@@ -121,6 +121,9 @@ trash_dir = "/home/you/.local/share/scour/trash"
 
 # Worker threads used while scanning.
 jobs = 4
+
+# Hash for duplicates right after every scan (same as --duplicates).
+duplicates = false
 ```
 
 Command line options always win over the configuration file.

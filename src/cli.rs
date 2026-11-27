@@ -57,8 +57,13 @@ pub struct Cli {
     #[arg(short, long, value_name = "N")]
     pub jobs: Option<usize>,
 
-    /// Skip the duplicate detection pass.
+    /// Hash files to find duplicates right after the scan. Without it the
+    /// pass only runs when the duplicates view is opened.
     #[arg(long)]
+    pub duplicates: bool,
+
+    /// Accepted for compatibility; duplicate detection is opt-in now.
+    #[arg(long, hide = true, conflicts_with = "duplicates")]
     pub no_duplicates: bool,
 
     /// Hash only the head and tail of large files. Much faster, but the
@@ -78,6 +83,8 @@ pub struct Config {
     pub trash_dir: Option<PathBuf>,
     /// Number of worker threads.
     pub jobs: Option<usize>,
+    /// Run duplicate detection right after every scan.
+    pub duplicates: Option<bool>,
 }
 
 impl Config {
@@ -88,13 +95,19 @@ impl Config {
 
     /// Read the configuration file, ignoring anything that cannot be parsed.
     pub fn load() -> Config {
-        let mut config = Config::default();
+        let config = Config::default();
         let Some(path) = Config::path() else {
             return config;
         };
         let Ok(text) = std::fs::read_to_string(path) else {
             return config;
         };
+        Config::parse(&text)
+    }
+
+    /// Parse the configuration text, ignoring anything that is not understood.
+    pub fn parse(text: &str) -> Config {
+        let mut config = Config::default();
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -108,6 +121,7 @@ impl Config {
             match key {
                 "trash_dir" => config.trash_dir = Some(PathBuf::from(value)),
                 "jobs" => config.jobs = value.parse().ok(),
+                "duplicates" => config.duplicates = value.parse().ok(),
                 _ => {}
             }
         }
@@ -122,7 +136,7 @@ pub struct Settings {
     pub scan: ScanOptions,
     /// Where the reversible cleanup action puts entries.
     pub trash_dir: PathBuf,
-    /// Whether the duplicate detection pass runs after the scan.
+    /// Whether the duplicate detection pass runs right after the scan.
     pub detect_duplicates: bool,
     /// Whether hashing only samples the head and tail of large files.
     pub quick_hash: bool,
@@ -166,7 +180,8 @@ impl Settings {
                 apparent_size: cli.apparent_size,
             },
             trash_dir,
-            detect_duplicates: !cli.no_duplicates,
+            detect_duplicates: !cli.no_duplicates
+                && (cli.duplicates || config.duplicates.unwrap_or(false)),
             quick_hash: cli.quick_hash,
             initial_view_is_largest: cli.largest,
             initial_min_size,
@@ -197,6 +212,21 @@ mod tests {
         let settings = Settings::resolve(&cli, &Config::default()).unwrap();
         assert_eq!(settings.trash_dir, PathBuf::from("/var/tmp/trash"));
         assert_eq!(settings.scan.root, PathBuf::from("/tmp"));
+    }
+
+    #[test]
+    fn duplicate_detection_is_opt_in() {
+        let resolve = |args: &[&str], config: &Config| {
+            let cli = Cli::try_parse_from(args).unwrap();
+            Settings::resolve(&cli, config).unwrap().detect_duplicates
+        };
+        let none = Config::default();
+        let on = Config::parse("duplicates = true\n");
+        assert!(!resolve(&["scour"], &none));
+        assert!(resolve(&["scour", "--duplicates"], &none));
+        assert!(!resolve(&["scour", "--no-duplicates"], &none));
+        assert!(resolve(&["scour"], &on));
+        assert!(!resolve(&["scour", "--no-duplicates"], &on));
     }
 
     #[test]

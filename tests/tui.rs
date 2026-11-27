@@ -329,3 +329,19 @@ fn stale_worker_results_are_ignored() {
     }
     assert_eq!(app.phase, Phase::Ready);
 }
+
+#[test]
+fn duplicates_are_only_hashed_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.bin"), vec![5u8; 300]).unwrap();
+    fs::write(dir.path().join("b.bin"), vec![5u8; 300]).unwrap();
+    let mut app = scanned_app(dir.path());
+    assert!(!app.settings.detect_duplicates);
+    assert!(!app.duplicates_started);
+
+    let mut rx = app.rx.take().unwrap();
+    app.set_view(scour::views::View::Duplicates);
+    assert!(app.duplicates_started);
+    wait_for(&mut app, &mut rx);
+    assert_eq!(app.duplicates.len(), 1);
+}
