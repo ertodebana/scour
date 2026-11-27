@@ -30,12 +30,15 @@ impl CleanupOutcome {
     }
 }
 
-/// Default trash location, following the XDG base directory layout.
+/// Default trash location: the freedesktop.org home trash,
+/// `$XDG_DATA_HOME/Trash`, so file managers and `gio trash` can restore it.
+///
+/// Entries on another filesystem are copied there and then removed (instead
+/// of using a per-mount `$topdir/.Trash-$uid`), which keeps this simple.
 pub fn default_trash_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("scour")
-        .join("trash")
+        .join("Trash")
 }
 
 /// Move a file or directory into the trash directory.
@@ -63,14 +66,22 @@ pub fn move_to_trash(paths: &[PathBuf], trash_dir: &Path) -> CleanupOutcome {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unnamed".to_string());
-        let destination = unique_destination(&files_dir, &base);
+        let destination = unique_destination(&files_dir, &info_dir, &base);
+        // The spec writes the .trashinfo first, then moves the entry.
+        let info_path = info_path_for(&info_dir, &destination);
+        if let Err(err) = write_trashinfo(&info_path, path) {
+            outcome
+                .failures
+                .push((path.clone(), format!("cannot write trash info: {err}")));
+            continue;
+        }
         match move_path(path, &destination) {
             Ok(()) => {
-                write_trashinfo(&info_dir, &destination, path);
                 outcome.bytes += size;
                 outcome.handled.push(path.clone());
             }
             Err(err) => {
+                let _ = fs::remove_file(&info_path);
                 outcome.failures.push((path.clone(), err.to_string()));
             }
         }
@@ -137,19 +148,32 @@ fn remove_recursively(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Pick a destination inside `dir` that does not exist yet.
-fn unique_destination(dir: &Path, base: &str) -> PathBuf {
-    let candidate = dir.join(base);
-    if !candidate.exists() {
+/// Pick a name that is free both in `files` and (as `.trashinfo`) in `info`.
+fn unique_destination(files: &Path, info: &Path, base: &str) -> PathBuf {
+    let free = |candidate: &PathBuf| {
+        fs::symlink_metadata(candidate).is_err()
+            && fs::symlink_metadata(info_path_for(info, candidate)).is_err()
+    };
+    let candidate = files.join(base);
+    if free(&candidate) {
         return candidate;
     }
     for index in 1..10_000u32 {
-        let candidate = dir.join(format!("{base}.{index}"));
-        if !candidate.exists() {
+        let candidate = files.join(format!("{base}.{index}"));
+        if free(&candidate) {
             return candidate;
         }
     }
-    dir.join(format!("{base}.{}", unique_suffix()))
+    files.join(format!("{base}.{}", unique_suffix()))
+}
+
+/// `info/<name>.trashinfo` for a trashed entry `files/<name>`.
+fn info_path_for(info_dir: &Path, destination: &Path) -> PathBuf {
+    let name = destination
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "entry".to_string());
+    info_dir.join(format!("{name}.trashinfo"))
 }
 
 /// A short, time based suffix used when many names collide.
@@ -179,35 +203,68 @@ pub fn path_size(path: &Path) -> u64 {
     total
 }
 
-/// Write a freedesktop style `.trashinfo` sidecar for a trashed entry.
-fn write_trashinfo(info_dir: &Path, destination: &Path, original: &Path) {
-    let name = destination
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "entry".to_string());
-    let info_path = info_dir.join(format!("{name}.trashinfo"));
-    let deletion_date = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| {
-            let secs = d.as_secs();
-            // Format as an ISO-8601 timestamp in UTC.
-            let days = secs / 86_400;
-            let rem = secs % 86_400;
-            let (y, m, d) = civil_from_days(days as i64);
-            format!(
-                "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
-                rem / 3600,
-                (rem % 3600) / 60,
-                rem % 60
-            )
-        })
-        .unwrap_or_else(|_| "1970-01-01T00:00:00".to_string());
+/// Write the `.trashinfo` file for a trashed entry. `Path` is the
+/// percent-encoded absolute original path and `DeletionDate` local time, as
+/// the freedesktop.org trash specification requires.
+fn write_trashinfo(info_path: &Path, original: &Path) -> io::Result<()> {
+    use std::io::Write;
     let content = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        original.to_string_lossy(),
-        deletion_date
+        percent_encode(original),
+        local_timestamp()
     );
-    let _ = fs::write(info_path, content);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(info_path)?
+        .write_all(content.as_bytes())
+}
+
+/// Percent-encode a path for a `.trashinfo` `Path=` key, keeping `/`.
+fn percent_encode(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Current local time as `YYYY-MM-DDThh:mm:ss`.
+fn local_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // SAFETY: localtime_r only writes into the provided struct.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let time = secs as libc::time_t;
+    let ok = !unsafe { libc::localtime_r(&time, &mut tm) }.is_null();
+    if ok {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    } else {
+        // Fall back to UTC.
+        let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+        let rem = secs % 86_400;
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+            rem / 3600,
+            (rem % 3600) / 60,
+            rem % 60
+        )
+    }
 }
 
 /// Civil date from days since the Unix epoch (Howard Hinnant's algorithm).
@@ -239,7 +296,20 @@ mod tests {
         assert_eq!(outcome.failed_count(), 0);
         assert!(!source.exists());
         assert!(trash.join("files").join("victim.txt").exists());
-        assert!(trash.join("info").join("victim.txt.trashinfo").exists());
+        let info = std::fs::read_to_string(trash.join("info").join("victim.txt.trashinfo")).unwrap();
+        assert!(info.starts_with("[Trash Info]\n"));
+        assert!(info.contains(&format!("Path={}\n", percent_encode(&source))));
+        assert!(info.contains("DeletionDate="));
+    }
+
+    #[test]
+    fn trashinfo_paths_are_percent_encoded() {
+        assert_eq!(percent_encode(Path::new("/a b/ç%.txt")), "/a%20b/%C3%A7%25.txt");
+    }
+
+    #[test]
+    fn default_trash_is_the_freedesktop_home_trash() {
+        assert!(default_trash_dir().ends_with("Trash"));
     }
 
     #[test]

@@ -117,7 +117,7 @@ SCOUR reads `~/.config/scour/config.toml` when it exists:
 
 ```toml
 # Directory used for the reversible cleanup action.
-trash_dir = "/home/you/.local/share/scour/trash"
+trash_dir = "/home/you/.local/share/Trash"
 
 # Worker threads used while scanning.
 jobs = 4
@@ -193,7 +193,10 @@ apply to what you are doing right now.
 SCOUR never escalates permissions and never uses `sudo`. If a file cannot be
 removed, the failure is reported and the remaining entries are still processed.
 
-The default trash location is `~/.local/share/scour/trash`, and it can be
+The default trash location is the freedesktop.org home trash
+(`$XDG_DATA_HOME/Trash`, usually `~/.local/share/Trash`), so file managers and
+`gio trash --restore` can restore entries. Entries on another filesystem are
+copied there and then removed. The location can be
 changed with `--trash-dir` or in the configuration file.
 
 ## Duplicate detection
