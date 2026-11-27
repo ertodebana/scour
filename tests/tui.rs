@@ -293,3 +293,32 @@ fn rescan_after_cancel_starts_fresh() {
     drop(tree);
     assert_eq!(app.progress.snapshot().files, 5, "progress counters accumulated");
 }
+
+#[test]
+fn stale_worker_results_are_ignored() {
+    use scour::app::Message;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.bin"), vec![1u8; 64]).unwrap();
+    fs::write(dir.path().join("b.bin"), vec![1u8; 64]).unwrap();
+    let stale = app_with_duplicates(dir.path()).duplicates;
+
+    let cli = Cli::try_parse_from(["scour", dir.path().to_str().unwrap()]).unwrap();
+    let mut app = App::new(Settings::resolve(&cli, &Config::default()).unwrap());
+    let mut rx = app.rx.take().unwrap();
+    app.start_scan();
+    let old_cancel = Arc::clone(&app.cancel);
+    let old = app.generation;
+    app.start_scan();
+    assert!(old_cancel.load(std::sync::atomic::Ordering::Relaxed), "old scan not cancelled");
+
+    app.on_message(Message::DuplicatesFinished { generation: old, groups: stale });
+    assert!(app.duplicates.is_empty(), "stale duplicate groups were applied");
+    app.on_message(Message::ScanFinished { generation: old });
+    assert_eq!(app.phase, Phase::Scanning, "stale scan result was applied");
+
+    // Drain both scans; only the current one finishes the phase.
+    for _ in 0..2 {
+        wait_for(&mut app, &mut rx);
+    }
+    assert_eq!(app.phase, Phase::Ready);
+}

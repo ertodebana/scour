@@ -21,12 +21,28 @@ use crate::views::{self, Derived, Filters, Row, RowKind, SortKey, View};
 const ROW_LIMIT: usize = 5_000;
 
 /// Messages sent from the background workers to the interface.
+///
+/// Every message carries the generation of the scan it was started for;
+/// results from an older scan refer to node ids of a tree that no longer
+/// exists and are dropped.
 #[derive(Debug)]
 pub enum Message {
     /// The filesystem scan finished.
-    ScanFinished,
+    ScanFinished { generation: u64 },
     /// The duplicate detection pass finished.
-    DuplicatesFinished(Vec<DuplicateGroup>),
+    DuplicatesFinished {
+        generation: u64,
+        groups: Vec<DuplicateGroup>,
+    },
+}
+
+impl Message {
+    fn generation(&self) -> u64 {
+        match self {
+            Message::ScanFinished { generation } => *generation,
+            Message::DuplicatesFinished { generation, .. } => *generation,
+        }
+    }
 }
 
 /// What the application is currently doing.
@@ -256,6 +272,8 @@ pub struct App {
     pub scan_started: Instant,
     /// Entries that a destructive confirmation is about to act on.
     pub pending_cleanup: Vec<u32>,
+    /// Incremented by every scan; tags the results of background work.
+    pub generation: u64,
     /// Sender handed to background workers.
     pub tx: UnboundedSender<Message>,
     /// Receiving end of `tx`; taken once by the event loop.
@@ -296,6 +314,7 @@ impl App {
             tree_version: 0,
             scan_started: Instant::now(),
             pending_cleanup: Vec::new(),
+            generation: 0,
             tx,
             rx: Some(rx),
         };
@@ -1116,8 +1135,11 @@ impl App {
 
     /// Handle a background message.
     pub fn on_message(&mut self, message: Message) {
+        if message.generation() != self.generation {
+            return;
+        }
         match message {
-            Message::ScanFinished => {
+            Message::ScanFinished { .. } => {
                 self.phase = Phase::Ready;
                 self.tree_version += 1;
                 self.refresh();
@@ -1142,8 +1164,9 @@ impl App {
                         issues
                     )));
                 }
+                self.start_duplicate_detection();
             }
-            Message::DuplicatesFinished(groups) => {
+            Message::DuplicatesFinished { groups, .. } => {
                 self.phase = Phase::Ready;
                 self.duplicates = groups;
                 let groups = self.duplicates.len();
@@ -1167,6 +1190,8 @@ impl App {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.progress = Arc::new(ScanProgress::default());
         self.hash_progress = Arc::new(HashProgress::default());
+        self.generation += 1;
+        let generation = self.generation;
 
         let scan_options = self.settings.scan.clone();
         let tree = scanner::new_tree(&scan_options.root);
@@ -1188,7 +1213,7 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             scanner::run_scan(scan_options, progress, cancel, tree);
-            let _ = tx.send(Message::ScanFinished);
+            let _ = tx.send(Message::ScanFinished { generation });
         });
     }
 
@@ -1210,9 +1235,10 @@ impl App {
         let cancel = Arc::clone(&self.cancel);
         let progress = Arc::clone(&self.hash_progress);
         let quick = self.settings.quick_hash;
+        let generation = self.generation;
         std::thread::spawn(move || {
             let groups = dupe::hash_candidates(&paths, &candidates, &cancel, &progress, quick);
-            let _ = tx.send(Message::DuplicatesFinished(groups));
+            let _ = tx.send(Message::DuplicatesFinished { generation, groups });
         });
     }
 }

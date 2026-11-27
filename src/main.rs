@@ -99,13 +99,7 @@ async fn event_loop(
                     }
                 }
             }
-            Some(message) = rx.recv() => {
-                let scan_finished = matches!(message, Message::ScanFinished);
-                app.on_message(message);
-                if scan_finished {
-                    app.start_duplicate_detection();
-                }
-            }
+            Some(message) = rx.recv() => app.on_message(message),
         }
 
         if app.quit {
