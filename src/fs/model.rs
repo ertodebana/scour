@@ -352,11 +352,10 @@ impl ScanTree {
             if !self.nodes[id as usize].is_dir {
                 continue;
             }
-            let children = self.nodes[id as usize].children.clone();
             let mut size = 0u64;
             let mut files = 0u64;
             let mut dirs = 0u64;
-            for child in children {
+            for &child in &self.nodes[id as usize].children {
                 let Some(node) = self.nodes.get(child as usize) else {
                     continue;
                 };
