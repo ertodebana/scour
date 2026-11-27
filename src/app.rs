@@ -604,11 +604,15 @@ impl App {
         };
         let targets: Vec<u32> = match row.kind {
             RowKind::Node => row.node.into_iter().collect(),
-            RowKind::DuplicateGroup(index) => self
-                .duplicates
-                .get(index)
-                .map(|group| group.members.clone())
-                .unwrap_or_default(),
+            // Marking a whole group marks every copy but one: the oldest
+            // member is kept so a cleanup can never remove the last copy.
+            RowKind::DuplicateGroup(index) => match self.duplicates.get(index) {
+                Some(group) => {
+                    let keep = self.keeper_of(group);
+                    group.members.iter().copied().filter(|id| Some(*id) != keep).collect()
+                }
+                None => Vec::new(),
+            },
             RowKind::DuplicateMember { group, member } => self
                 .duplicates
                 .get(group)
@@ -637,6 +641,41 @@ impl App {
         )));
     }
 
+    /// The member of a duplicate group that a group mark keeps: the oldest
+    /// one, or the first when modification times are unknown or equal.
+    fn keeper_of(&self, group: &DuplicateGroup) -> Option<u32> {
+        let tree = self.tree.lock().expect("tree lock poisoned");
+        group
+            .members
+            .iter()
+            .copied()
+            .min_by_key(|id| tree.node(*id).and_then(|n| n.mtime).unwrap_or(SystemTime::UNIX_EPOCH))
+    }
+
+    /// True when cleaning up `items` would remove every copy of a duplicate
+    /// group. A member counts as removed when it, or one of its ancestors, is
+    /// in `items`; groups where no member was picked directly are ignored so
+    /// deleting a directory that merely contains duplicates stays possible.
+    pub fn removes_every_copy(&self, items: &[u32]) -> bool {
+        let items: BTreeSet<u32> = items.iter().copied().collect();
+        let tree = self.tree.lock().expect("tree lock poisoned");
+        let covered = |id: u32| {
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if items.contains(&node) {
+                    return true;
+                }
+                current = tree.node(node).and_then(|n| n.parent);
+            }
+            false
+        };
+        self.duplicates.iter().any(|group| {
+            group.members.len() > 1
+                && group.members.iter().any(|id| items.contains(id))
+                && group.members.iter().all(|id| covered(*id))
+        })
+    }
+
     /// Ask for a fresh scan of the same root.
     pub fn request_rescan(&mut self) {
         self.rescan_requested = true;
@@ -656,6 +695,12 @@ impl App {
             return;
         }
         let items: Vec<u32> = self.marked.iter().copied().collect();
+        if self.removes_every_copy(&items) {
+            self.status = Some(Status::error(
+                "refusing: the marks would remove every copy of a duplicate group",
+            ));
+            return;
+        }
         self.mode = Mode::Cleanup(CleanupModal {
             items,
             scroll: 0,
@@ -668,6 +713,13 @@ impl App {
     /// `items` holds the node ids to act on and `permanent` selects between
     /// the reversible trash action and the irreversible one.
     pub fn run_cleanup(&mut self, items: &[u32], permanent: bool) {
+        if self.removes_every_copy(items) {
+            self.mode = Mode::Normal;
+            self.status = Some(Status::error(
+                "refusing: the cleanup would remove every copy of a duplicate group",
+            ));
+            return;
+        }
         let tree = self.tree.lock().expect("tree lock poisoned");
         let paths: Vec<PathBuf> = items
             .iter()

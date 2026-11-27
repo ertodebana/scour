@@ -211,3 +211,60 @@ fn cleanup_updates_the_tree_totals() {
     assert!(trash.join("files").exists());
     assert!(trash.join("files").join("clip.mkv").exists());
 }
+
+fn app_with_duplicates(root: &std::path::Path) -> App {
+    let mut app = scanned_app(root);
+    let tree = app.tree.lock().unwrap();
+    let candidates = scour::fs::dupe::collect_candidates(&tree);
+    let paths = scour::fs::dupe::build_candidate_paths(&tree, &candidates);
+    drop(tree);
+    app.duplicates = scour::fs::dupe::hash_candidates(
+        &paths,
+        &candidates,
+        &Arc::new(AtomicBool::new(false)),
+        &Arc::new(scour::fs::dupe::HashProgress::default()),
+        false,
+    );
+    app.set_view(scour::views::View::Duplicates);
+    app
+}
+
+#[test]
+fn marking_a_duplicate_group_keeps_one_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["a.bin", "b.bin", "c.bin"] {
+        fs::write(root.join(name), vec![9u8; 256]).unwrap();
+    }
+    let mut app = app_with_duplicates(root);
+    assert_eq!(app.duplicates.len(), 1);
+    app.cursor = 0;
+    app.toggle_mark();
+    assert_eq!(app.marked.len(), 2, "a group mark must leave one copy unmarked");
+    let members = app.duplicates[0].members.clone();
+    assert!(members.iter().any(|id| !app.marked.contains(id)));
+}
+
+#[test]
+fn cleanup_refuses_to_remove_every_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.bin"), vec![9u8; 256]).unwrap();
+    fs::write(root.join("b.bin"), vec![9u8; 256]).unwrap();
+    let mut app = app_with_duplicates(root);
+    app.settings.trash_dir = root.join("trash");
+    let members = app.duplicates[0].members.clone();
+    app.marked.extend(members.iter().copied());
+
+    app.open_cleanup();
+    assert!(!matches!(app.mode, scour::app::Mode::Cleanup(_)));
+
+    app.run_cleanup(&members, true);
+    assert!(root.join("a.bin").exists() && root.join("b.bin").exists());
+
+    // Marking one copy plus the directory holding the other is refused too.
+    let mixed = vec![members[0], 0];
+    assert!(app.removes_every_copy(&mixed));
+    // Deleting the directory alone is still allowed.
+    assert!(!app.removes_every_copy(&[0]));
+}
