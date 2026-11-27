@@ -35,7 +35,9 @@ pub struct Node {
     pub is_dir: bool,
     /// Bitwise combination of the `FLAG_*` constants.
     pub flags: u8,
-    /// File size in bytes; for directories this is the recursive total.
+    /// File size in bytes; for directories this is the recursive total of
+    /// their contents. A directory's own entry size is never counted, both
+    /// while scanning and in [`ScanTree::recompute`].
     pub size: u64,
     /// Number of regular files in this subtree (1 for a file node).
     pub file_count: u64,
@@ -244,7 +246,8 @@ impl ScanTree {
                 name: child.name,
                 is_dir,
                 flags: child.flags,
-                size: child.size,
+                // Directories start empty: only their contents count.
+                size: if is_dir { 0 } else { child.size },
                 file_count: if is_dir { 0 } else { 1 },
                 dir_count: 0,
                 mtime: child.mtime,
@@ -259,6 +262,9 @@ impl ScanTree {
                     // Directories that will be descended into hold the parent
                     // open until their subtree is complete.
                     self.nodes[parent as usize].pending_dirs += 1;
+                } else {
+                    // Never descended into, so it is final right away.
+                    self.nodes[parent as usize].dir_count += 1;
                 }
             } else {
                 // Regular files contribute to the parent immediately so that
@@ -469,6 +475,32 @@ mod tests {
         let once = tree.node(tree.root).unwrap().size;
         tree.recompute();
         assert_eq!(tree.node(tree.root).unwrap().size, once);
+    }
+
+    #[test]
+    fn live_totals_match_recompute() {
+        let mut tree = ScanTree::new(PathBuf::from("/tmp/root"));
+        let ids = tree.add_children(
+            0,
+            vec![
+                NewChild { name: "f".into(), is_dir: false, flags: 0, size: 7, mtime: None, recurse: false },
+                NewChild { name: "d".into(), is_dir: true, flags: 0, size: 4096, mtime: None, recurse: true },
+                NewChild { name: "p".into(), is_dir: true, flags: 0, size: 4096, mtime: None, recurse: false },
+            ],
+        );
+        tree.add_children(
+            ids[1],
+            vec![NewChild { name: "g".into(), is_dir: false, flags: 0, size: 5, mtime: None, recurse: false }],
+        );
+        tree.complete_dir(ids[1]);
+        tree.complete_dir(0);
+        let live: Vec<(u64, u64, u64)> =
+            tree.nodes.iter().map(|n| (n.size, n.file_count, n.dir_count)).collect();
+        tree.recompute();
+        let recomputed: Vec<(u64, u64, u64)> =
+            tree.nodes.iter().map(|n| (n.size, n.file_count, n.dir_count)).collect();
+        assert_eq!(live, recomputed);
+        assert_eq!(tree.node(0).unwrap().size, 12);
     }
 
     #[test]

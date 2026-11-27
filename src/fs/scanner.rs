@@ -350,6 +350,10 @@ fn process_directory(
         }
 
         let mut recurse = is_dir;
+        if is_dir {
+            // A directory's own entry size is not counted (see `Node::size`).
+            size = 0;
+        }
 
         if is_dir {
             // Never leave the selected root unless explicitly allowed.
