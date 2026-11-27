@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::cleanup;
 use crate::cli::Settings;
@@ -255,14 +256,17 @@ pub struct App {
     pub scan_started: Instant,
     /// Entries that a destructive confirmation is about to act on.
     pub pending_cleanup: Vec<u32>,
-    /// Set when the user asked for a fresh scan.
-    pub rescan_requested: bool,
+    /// Sender handed to background workers.
+    pub tx: UnboundedSender<Message>,
+    /// Receiving end of `tx`; taken once by the event loop.
+    pub rx: Option<UnboundedReceiver<Message>>,
 }
 
 impl App {
     /// Create the application state for a set of resolved settings.
     pub fn new(settings: Settings) -> App {
         let tree = scanner::new_tree(&settings.scan.root);
+        let (tx, rx) = unbounded_channel();
         let mut app = App {
             settings,
             tree,
@@ -292,7 +296,8 @@ impl App {
             tree_version: 0,
             scan_started: Instant::now(),
             pending_cleanup: Vec::new(),
-            rescan_requested: false,
+            tx,
+            rx: Some(rx),
         };
         if let Some(min_size) = app.settings.initial_min_size {
             app.filters.min_size = Some(min_size);
@@ -678,7 +683,7 @@ impl App {
 
     /// Ask for a fresh scan of the same root.
     pub fn request_rescan(&mut self) {
-        self.rescan_requested = true;
+        self.start_scan();
         self.status = Some(Status::info("rescanning…"));
     }
 
@@ -1153,8 +1158,43 @@ impl App {
         }
     }
 
+    /// Start a filesystem scan of the configured root on a background thread.
+    ///
+    /// Every scan gets its own cancel flag and progress counters; the ones of
+    /// a previous scan are cancelled and dropped.
+    pub fn start_scan(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.progress = Arc::new(ScanProgress::default());
+        self.hash_progress = Arc::new(HashProgress::default());
+
+        let scan_options = self.settings.scan.clone();
+        let tree = scanner::new_tree(&scan_options.root);
+        self.tree = tree.clone();
+        self.rows.clear();
+        self.duplicates.clear();
+        self.dup_expanded.clear();
+        self.marked.clear();
+        self.stack = vec![0];
+        self.treemap_stack = vec![0];
+        self.cursor = 0;
+        self.offset = 0;
+        self.treemap_cursor = 0;
+        self.phase = Phase::Scanning;
+        self.scan_started = Instant::now();
+
+        let progress = Arc::clone(&self.progress);
+        let cancel = Arc::clone(&self.cancel);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            scanner::run_scan(scan_options, progress, cancel, tree);
+            let _ = tx.send(Message::ScanFinished);
+        });
+    }
+
     /// Start the duplicate detection pass over the current tree.
-    pub fn start_duplicate_detection(&self, tx: tokio::sync::mpsc::UnboundedSender<Message>) {
+    pub fn start_duplicate_detection(&self) {
+        let tx = self.tx.clone();
         if !self.settings.detect_duplicates {
             return;
         }

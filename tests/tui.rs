@@ -268,3 +268,28 @@ fn cleanup_refuses_to_remove_every_copy() {
     // Deleting the directory alone is still allowed.
     assert!(!app.removes_every_copy(&[0]));
 }
+
+fn wait_for(app: &mut App, rx: &mut tokio::sync::mpsc::UnboundedReceiver<scour::app::Message>) {
+    let message = rx.blocking_recv().expect("worker message");
+    app.on_message(message);
+}
+
+#[test]
+fn rescan_after_cancel_starts_fresh() {
+    let dir = fixture();
+    let cli = Cli::try_parse_from(["scour", dir.path().to_str().unwrap()]).unwrap();
+    let mut app = App::new(Settings::resolve(&cli, &Config::default()).unwrap());
+    let mut rx = app.rx.take().unwrap();
+
+    app.start_scan();
+    app.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_for(&mut app, &mut rx);
+
+    app.start_scan();
+    wait_for(&mut app, &mut rx);
+    let tree = app.tree.lock().unwrap();
+    assert!(!tree.cancelled, "second scan inherited the cancel flag");
+    assert_eq!(tree.node(0).unwrap().file_count, 5);
+    drop(tree);
+    assert_eq!(app.progress.snapshot().files, 5, "progress counters accumulated");
+}

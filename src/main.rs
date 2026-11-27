@@ -1,7 +1,6 @@
 //! Entry point: terminal setup, the event loop and the background workers.
 
 use std::io::{self, Stdout};
-use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
@@ -13,7 +12,7 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use scour::app::{App, Message};
 use scour::cli::{Cli, Config, Settings};
@@ -36,15 +35,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut app = App::new(settings);
-    let (tx, mut rx) = unbounded_channel::<Message>();
+    let mut rx = app.rx.take().expect("receiver taken once");
 
     // The filesystem scan runs on its own thread so the interface stays
     // responsive even on very large trees.
-    start_scan(&mut app, &tx);
+    app.start_scan();
 
     install_panic_hook();
     let mut terminal = setup_terminal()?;
-    let result = event_loop(&mut terminal, &mut app, &mut rx, tx).await;
+    let result = event_loop(&mut terminal, &mut app, &mut rx).await;
     restore_terminal(&mut terminal)?;
 
     result
@@ -84,7 +83,6 @@ async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     rx: &mut UnboundedReceiver<Message>,
-    tx: UnboundedSender<Message>,
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(120));
@@ -105,15 +103,9 @@ async fn event_loop(
                 let scan_finished = matches!(message, Message::ScanFinished);
                 app.on_message(message);
                 if scan_finished {
-                    app.start_duplicate_detection(tx.clone());
+                    app.start_duplicate_detection();
                 }
             }
-        }
-
-        if app.rescan_requested {
-            app.rescan_requested = false;
-            let rescan_tx = tx.clone();
-            start_scan(app, &rescan_tx);
         }
 
         if app.quit {
@@ -122,22 +114,4 @@ async fn event_loop(
     }
 
     Ok(())
-}
-
-/// Kick off a filesystem scan on a background thread.
-fn start_scan(app: &mut App, tx: &UnboundedSender<Message>) {
-    let scan_options = app.settings.scan.clone();
-    let tree = scour::fs::scanner::new_tree(&scan_options.root);
-    app.tree = tree.clone();
-    app.rows.clear();
-    app.duplicates.clear();
-    app.phase = scour::app::Phase::Scanning;
-
-    let progress = Arc::clone(&app.progress);
-    let cancel = Arc::clone(&app.cancel);
-    let worker_tx = tx.clone();
-    std::thread::spawn(move || {
-        scour::fs::scanner::run_scan(scan_options, progress, cancel, tree);
-        let _ = worker_tx.send(Message::ScanFinished);
-    });
 }
