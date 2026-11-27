@@ -1,0 +1,213 @@
+//! Rendering tests: the interface must draw real content, not an empty frame.
+
+use std::fs;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use clap::Parser;
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
+
+use scour::app::{App, Phase};
+use scour::cli::{Cli, Config, Settings};
+use scour::fs::scanner::{self, ScanOptions};
+use scour::ui;
+
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("documents/reports")).unwrap();
+    fs::create_dir_all(root.join("media/old-clips")).unwrap();
+    fs::create_dir_all(root.join("empty")).unwrap();
+    fs::write(root.join("documents/reports/q1.pdf"), vec![0u8; 4096]).unwrap();
+    fs::write(root.join("documents/notes.txt"), vec![0u8; 512]).unwrap();
+    fs::write(root.join("media/old-clips/clip.mkv"), vec![0u8; 8192]).unwrap();
+    fs::write(root.join("readme.md"), vec![0u8; 64]).unwrap();
+    fs::write(root.join("archive.tar.gz"), vec![0u8; 2048]).unwrap();
+    dir
+}
+
+fn scanned_app(root: &std::path::Path) -> App {
+    let cli = Cli::try_parse_from(["scour", root.to_str().unwrap()]).unwrap();
+    let settings = Settings::resolve(&cli, &Config::default()).unwrap();
+    let mut app = App::new(settings);
+
+    let options = ScanOptions {
+        root: root.to_path_buf(),
+        ..Default::default()
+    };
+    let progress = Arc::new(scanner::ScanProgress::default());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let tree = scanner::new_tree(&options.root);
+    let tree = scanner::run_scan(options, progress, cancel, tree);
+    app.tree = tree;
+    app.phase = Phase::Ready;
+    app.tree_version += 1;
+    app.refresh();
+    app
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..height {
+        let mut line = String::new();
+        for x in 0..width {
+            line.push_str(buffer[(x, y)].symbol());
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn explorer_shows_the_scanned_tree() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    let screen = render(&mut app, 120, 30);
+
+    assert!(screen.contains("SCOUR"), "header missing:\n{screen}");
+    assert!(screen.contains("find what's buried"), "tagline missing");
+    assert!(screen.contains("documents"), "directory missing:\n{screen}");
+    assert!(screen.contains("readme.md"), "file missing:\n{screen}");
+    assert!(screen.contains("KiB"), "size column missing:\n{screen}");
+    assert!(screen.contains("navigate"), "help bar missing:\n{screen}");
+}
+
+#[test]
+fn every_view_renders_without_panicking() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    for view in scour::views::View::all() {
+        app.set_view(*view);
+        let screen = render(&mut app, 140, 40);
+        assert!(!screen.trim().is_empty(), "{view:?} rendered nothing");
+        assert!(screen.contains("SCOUR"), "{view:?} lost the header");
+    }
+}
+
+#[test]
+fn narrow_terminals_still_render() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    for (width, height) in [(40u16, 12u16), (60, 20), (80, 24), (200, 60)] {
+        let screen = render(&mut app, width, height);
+        assert!(screen.contains("SCOUR"), "header lost at {width}x{height}");
+    }
+}
+
+#[test]
+fn the_treemap_draws_cells() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    app.set_view(scour::views::View::Treemap);
+    let screen = render(&mut app, 140, 40);
+    assert!(screen.contains("documents"), "treemap cell labels missing:\n{screen}");
+}
+
+#[test]
+fn the_cleanup_dialog_lists_marked_entries() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    app.set_view(scour::views::View::LargestFiles);
+    app.cursor = 0;
+    app.toggle_mark();
+    app.open_cleanup();
+    let screen = render(&mut app, 140, 40);
+    assert!(screen.contains("Cleanup"), "cleanup dialog missing:\n{screen}");
+    assert!(screen.contains("Move to trash"), "reversible action missing");
+    assert!(screen.contains("Delete permanently"), "irreversible action missing");
+}
+
+#[test]
+fn the_help_overlay_lists_shortcuts() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    app.mode = scour::app::Mode::Help;
+    let screen = render(&mut app, 140, 44);
+    assert!(screen.contains("NAVIGATION"), "help sections missing:\n{screen}");
+    assert!(screen.contains("largest files"), "help entries missing");
+}
+
+#[test]
+fn search_filters_the_visible_rows() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    let before = app.rows.len();
+    app.search = "readme".to_string();
+    app.rows_dirty = true;
+    app.rebuild_rows();
+    assert!(app.rows.len() < before);
+    assert_eq!(app.rows.len(), 1);
+    assert_eq!(app.rows[0].label, "readme.md");
+}
+
+#[test]
+fn filters_reject_small_files() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    app.filters.min_size = Some(1024);
+    app.rows_dirty = true;
+    app.rebuild_rows();
+    assert!(app.rows.iter().all(|row| row.size >= 1024));
+    assert!(!app.rows.is_empty());
+}
+
+#[test]
+fn duplicate_detection_groups_identical_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("one.bin"), vec![1u8; 128]).unwrap();
+    fs::write(root.join("two.bin"), vec![1u8; 128]).unwrap();
+    fs::write(root.join("three.bin"), vec![2u8; 128]).unwrap();
+
+    let app = scanned_app(root);
+    let candidates = scour::fs::dupe::collect_candidates(&app.tree.lock().unwrap());
+    assert_eq!(candidates.len(), 1);
+    let paths = scour::fs::dupe::build_candidate_paths(&app.tree.lock().unwrap(), &candidates);
+    let groups = scour::fs::dupe::hash_candidates(
+        &paths,
+        &candidates,
+        &Arc::new(AtomicBool::new(false)),
+        &Arc::new(scour::fs::dupe::HashProgress::default()),
+        false,
+    );
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members.len(), 2);
+    assert_eq!(groups[0].wasted(), 128);
+}
+
+#[test]
+fn cleanup_updates_the_tree_totals() {
+    let dir = fixture();
+    let mut app = scanned_app(dir.path());
+    let trash = dir.path().join("trash");
+    app.settings.trash_dir = trash.clone();
+
+    let before = app.tree.lock().unwrap().node(0).unwrap().size;
+    let files_before = app.tree.lock().unwrap().node(0).unwrap().file_count;
+    assert!(before > 0);
+
+    app.set_view(scour::views::View::LargestFiles);
+    app.cursor = 0;
+    app.toggle_mark();
+    let marked = app.marked.iter().copied().collect::<Vec<_>>();
+    assert_eq!(marked.len(), 1);
+
+    app.run_cleanup(&marked, false);
+
+    let tree = app.tree.lock().unwrap();
+    let root = tree.node(0).unwrap();
+    assert!(root.size < before, "total did not shrink: {} -> {}", before, root.size);
+    assert!(root.file_count < files_before);
+    assert!(tree.node(marked[0]).unwrap().is_removed());
+    drop(tree);
+
+    // The entry really moved into the trash.
+    assert!(trash.join("files").exists());
+    assert!(trash.join("files").join("clip.mkv").exists());
+}
