@@ -1293,7 +1293,7 @@ impl App {
         let quick = self.settings.quick_hash;
         let generation = self.generation;
         std::thread::spawn(move || {
-            let groups = dupe::hash_candidates(&paths, &candidates, &cancel, &progress, quick);
+            let groups = dupe::hash_candidates(paths, &candidates, &cancel, &progress, quick);
             let _ = tx.send(Message::DuplicatesFinished { generation, groups });
         });
     }

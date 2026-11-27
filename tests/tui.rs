@@ -170,7 +170,7 @@ fn duplicate_detection_groups_identical_files() {
     assert_eq!(candidates.len(), 1);
     let paths = scour::fs::dupe::build_candidate_paths(&app.tree.lock().unwrap(), &candidates);
     let groups = scour::fs::dupe::hash_candidates(
-        &paths,
+        paths,
         &candidates,
         &Arc::new(AtomicBool::new(false)),
         &Arc::new(scour::fs::dupe::HashProgress::default()),
@@ -226,7 +226,7 @@ fn app_with_duplicates(root: &std::path::Path) -> App {
     let paths = scour::fs::dupe::build_candidate_paths(&tree, &candidates);
     drop(tree);
     app.duplicates = scour::fs::dupe::hash_candidates(
-        &paths,
+        paths,
         &candidates,
         &Arc::new(AtomicBool::new(false)),
         &Arc::new(scour::fs::dupe::HashProgress::default()),

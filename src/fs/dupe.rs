@@ -58,7 +58,7 @@ pub fn find_duplicates(
 ) -> Vec<DuplicateGroup> {
     let candidates = collect_candidates(tree);
     let paths = build_candidate_paths(tree, &candidates);
-    hash_candidates(&paths, &candidates, cancel, progress, quick)
+    hash_candidates(paths, &candidates, cancel, progress, quick)
 }
 
 /// Group the files of a tree by size, keeping only groups with duplicates.
@@ -102,7 +102,7 @@ pub fn build_candidate_paths(
 
 /// Hash every candidate and group the files that match exactly.
 pub fn hash_candidates(
-    paths: &HashMap<u32, PathBuf>,
+    paths: HashMap<u32, PathBuf>,
     candidates: &[(u64, Vec<u32>)],
     cancel: &Arc<AtomicBool>,
     progress: &Arc<HashProgress>,
@@ -113,6 +113,8 @@ pub fn hash_candidates(
 
     // Stage two: hash every candidate. Crossbeam channels are multi-consumer,
     // so the workers do not need any extra locking.
+    // One shared, read-only path map for every worker.
+    let paths = Arc::new(paths);
     let jobs = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(2);
@@ -125,14 +127,14 @@ pub fn hash_candidates(
         let result_tx = result_tx.clone();
         let cancel = Arc::clone(cancel);
         let progress = Arc::clone(progress);
-        let paths = paths.clone();
+        let paths = Arc::clone(&paths);
         handles.push(std::thread::spawn(move || {
             while let Ok((size, id)) = work_rx.recv() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let path = paths.get(&id).cloned().unwrap_or_default();
-                match hash_file(&path, quick) {
+                let Some(path) = paths.get(&id) else { continue };
+                match hash_file(path, quick) {
                     Ok(hash) => {
                         let _ = result_tx.send((size, id, hash));
                     }
