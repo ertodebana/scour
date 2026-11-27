@@ -34,6 +34,13 @@ pub enum Message {
         generation: u64,
         groups: Vec<DuplicateGroup>,
     },
+    /// A cleanup finished; `targets` are the node ids and paths it acted on.
+    CleanupFinished {
+        generation: u64,
+        targets: Vec<(u32, PathBuf)>,
+        permanent: bool,
+        outcome: cleanup::CleanupOutcome,
+    },
 }
 
 impl Message {
@@ -41,6 +48,7 @@ impl Message {
         match self {
             Message::ScanFinished { generation } => *generation,
             Message::DuplicatesFinished { generation, .. } => *generation,
+            Message::CleanupFinished { generation, .. } => *generation,
         }
     }
 }
@@ -272,6 +280,8 @@ pub struct App {
     pub scan_started: Instant,
     /// Entries that a destructive confirmation is about to act on.
     pub pending_cleanup: Vec<u32>,
+    /// Set while a cleanup worker is running.
+    pub cleanup_running: bool,
     /// Incremented by every scan; tags the results of background work.
     pub generation: u64,
     /// Sender handed to background workers.
@@ -314,6 +324,7 @@ impl App {
             tree_version: 0,
             scan_started: Instant::now(),
             pending_cleanup: Vec::new(),
+            cleanup_running: false,
             generation: 0,
             tx,
             rx: Some(rx),
@@ -744,43 +755,71 @@ impl App {
             ));
             return;
         }
+        if self.cleanup_running {
+            self.mode = Mode::Normal;
+            self.status = Some(Status::warn("a cleanup is already running"));
+            return;
+        }
         let tree = self.tree.lock().expect("tree lock poisoned");
-        let paths: Vec<PathBuf> = items
+        let targets: Vec<(u32, PathBuf)> = items
             .iter()
-            .filter_map(|id| tree.node(*id).map(|_| tree.path_of(*id)))
+            .filter_map(|id| tree.node(*id).map(|_| (*id, tree.path_of(*id))))
             .collect();
         drop(tree);
-
-        let outcome = if permanent {
-            cleanup::delete_permanently(&paths)
-        } else {
-            cleanup::move_to_trash(&paths, &self.settings.trash_dir)
-        };
 
         self.marked.clear();
         self.pending_cleanup.clear();
         self.mode = Mode::Normal;
+        self.cleanup_running = true;
+        self.status = Some(Status::info(format!("cleaning up {} entries…", targets.len())));
+
+        // Moving across filesystems or deleting large trees can take a long
+        // time, so the I/O runs on a worker; the tree is updated in
+        // `on_message` once the result arrives.
+        let trash_dir = self.settings.trash_dir.clone();
+        let generation = self.generation;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let paths: Vec<PathBuf> = targets.iter().map(|(_, p)| p.clone()).collect();
+            let outcome = if permanent {
+                cleanup::delete_permanently(&paths)
+            } else {
+                cleanup::move_to_trash(&paths, &trash_dir)
+            };
+            let _ = tx.send(Message::CleanupFinished {
+                generation,
+                targets,
+                permanent,
+                outcome,
+            });
+        });
+    }
+
+    /// Apply the result of a background cleanup to the tree and the views.
+    fn finish_cleanup(
+        &mut self,
+        targets: Vec<(u32, PathBuf)>,
+        permanent: bool,
+        outcome: cleanup::CleanupOutcome,
+    ) {
+        self.cleanup_running = false;
         // Drop the removed entries from the tree so that every view and the
         // totals reflect the state of the disk again.
         {
+            let handled: std::collections::HashSet<&PathBuf> = outcome.handled.iter().collect();
             let mut tree = self.tree.lock().expect("tree lock poisoned");
-            for id in items {
-                tree.remove_entry(*id);
+            for (id, path) in &targets {
+                if handled.contains(path) {
+                    tree.remove_entry(*id);
+                }
             }
             tree.recompute();
-        }
-        // Duplicate groups lose the members that no longer exist.
-        for group in self.duplicates.iter_mut() {
-            group.members.retain(|id| {
-                self.tree
-                    .lock()
-                    .map(|tree| {
-                        tree.node(*id)
-                            .map(|node| !node.is_removed())
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            });
+            // Duplicate groups lose the members that no longer exist.
+            for group in self.duplicates.iter_mut() {
+                group.members.retain(|id| {
+                    tree.node(*id).map(|node| !node.is_removed()).unwrap_or(false)
+                });
+            }
         }
         self.duplicates.retain(|group| group.members.len() > 1);
         self.dup_expanded.clear();
@@ -1178,6 +1217,12 @@ impl App {
                 self.rows_dirty = true;
                 self.rebuild_rows();
             }
+            Message::CleanupFinished {
+                targets,
+                permanent,
+                outcome,
+                ..
+            } => self.finish_cleanup(targets, permanent, outcome),
         }
     }
 
@@ -1192,6 +1237,8 @@ impl App {
         self.hash_progress = Arc::new(HashProgress::default());
         self.generation += 1;
         let generation = self.generation;
+        // A running cleanup's result belongs to the old tree and is dropped.
+        self.cleanup_running = false;
 
         let scan_options = self.settings.scan.clone();
         let tree = scanner::new_tree(&scan_options.root);

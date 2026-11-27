@@ -198,7 +198,14 @@ fn cleanup_updates_the_tree_totals() {
     let marked = app.marked.iter().copied().collect::<Vec<_>>();
     assert_eq!(marked.len(), 1);
 
+    let mut rx = app.rx.take().unwrap();
     app.run_cleanup(&marked, false);
+    // The I/O runs on a worker; the tree only changes when its result is
+    // handled on the UI side.
+    assert!(app.cleanup_running);
+    assert!(!app.tree.lock().unwrap().node(marked[0]).unwrap().is_removed());
+    wait_for(&mut app, &mut rx);
+    assert!(!app.cleanup_running);
 
     let tree = app.tree.lock().unwrap();
     let root = tree.node(0).unwrap();
