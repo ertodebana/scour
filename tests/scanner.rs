@@ -54,6 +54,7 @@ fn computes_directory_sizes_and_file_counts() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, progress) = scan(root, options);
@@ -74,6 +75,7 @@ fn finds_the_largest_entries() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -105,6 +107,7 @@ fn never_follows_symlinks_by_default() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -135,6 +138,7 @@ fn follows_symlinks_when_asked() {
     let options = ScanOptions {
         root: root.to_path_buf(),
         follow_symlinks: true,
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -155,6 +159,7 @@ fn hidden_files_can_be_excluded() {
     let options = ScanOptions {
         root: root.to_path_buf(),
         hidden: false,
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -176,6 +181,7 @@ fn depth_limit_stops_the_walk() {
     let options = ScanOptions {
         root: root.to_path_buf(),
         max_depth: Some(1),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -201,6 +207,7 @@ fn unreadable_directories_are_reported_not_fatal() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, progress) = scan(root, options);
@@ -227,6 +234,7 @@ fn cancellation_stops_the_scan() {
     let cancel = Arc::new(AtomicBool::new(true));
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let tree = scour::fs::scanner::new_tree(&options.root);
@@ -246,6 +254,7 @@ fn files_that_disappear_do_not_crash_the_scan() {
     let options = ScanOptions {
         root: root.to_path_buf(),
         follow_symlinks: true,
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -275,6 +284,7 @@ fn mount_points_are_skipped_by_default() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
@@ -303,6 +313,7 @@ fn concurrent_scans_produce_identical_totals() {
         let options = ScanOptions {
             root: root.to_path_buf(),
             jobs: 4,
+            apparent_size: true,
             ..Default::default()
         };
         let (tree, _) = scan(root, options);
@@ -320,6 +331,7 @@ fn progress_counters_track_the_work() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, progress) = scan(root, options);
@@ -336,6 +348,7 @@ fn scan_of_an_empty_directory_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let options = ScanOptions {
         root: dir.path().to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(dir.path(), options);
@@ -357,6 +370,7 @@ fn cancellation_flag_is_observed_while_scanning() {
     let options = ScanOptions {
         root: root.to_path_buf(),
         jobs: 1,
+        apparent_size: true,
         ..Default::default()
     };
     let tree = scour::fs::scanner::new_tree(&options.root);
@@ -380,10 +394,39 @@ fn hard_links_are_counted_once_and_are_not_duplicates() {
 
     let options = ScanOptions {
         root: root.to_path_buf(),
+        apparent_size: true,
         ..Default::default()
     };
     let (tree, _) = scan(root, options);
     assert_eq!(tree.node(tree.root).unwrap().size, 1000);
     assert_eq!(tree.nodes.iter().filter(|n| n.is_hardlink()).count(), 1);
     assert!(scour::fs::dupe::collect_candidates(&tree).is_empty());
+}
+
+#[test]
+fn sizes_default_to_disk_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A sparse file: 8 MiB long, almost nothing allocated.
+    fs::File::create(root.join("sparse.img"))
+        .unwrap()
+        .set_len(8 << 20)
+        .unwrap();
+
+    let default = ScanOptions {
+        root: root.to_path_buf(),
+        ..Default::default()
+    };
+    let (tree, _) = scan(root, default);
+    let node = tree.nodes.iter().find(|n| n.name == "sparse.img").unwrap();
+    assert_eq!(node.len, 8 << 20);
+    assert!(node.size < node.len, "disk usage should ignore the hole");
+
+    let apparent = ScanOptions {
+        root: root.to_path_buf(),
+        apparent_size: true,
+        ..Default::default()
+    };
+    let (tree, _) = scan(root, apparent);
+    assert_eq!(tree.node(tree.root).unwrap().size, 8 << 20);
 }

@@ -34,6 +34,8 @@ pub struct ScanOptions {
     pub hidden: bool,
     /// Number of worker threads.
     pub jobs: usize,
+    /// Count apparent file lengths instead of allocated disk usage.
+    pub apparent_size: bool,
 }
 
 impl Default for ScanOptions {
@@ -45,6 +47,7 @@ impl Default for ScanOptions {
             max_depth: None,
             hidden: true,
             jobs: default_jobs(),
+            apparent_size: false,
         }
     }
 }
@@ -298,6 +301,7 @@ fn process_directory(
         let mut flags = 0u8;
         let mut is_dir = file_type.is_dir();
         let mut size = 0u64;
+        let mut len = 0u64;
         let mut mtime = None;
         // (dev, ino) of a regular file with more than one hard link.
         let mut linked: Option<(u64, u64)> = None;
@@ -308,7 +312,7 @@ fn process_directory(
                 match fs::metadata(&path) {
                     Ok(target) => {
                         is_dir = target.is_dir();
-                        size = if is_dir { 0 } else { target.len() };
+                        (size, len) = sizes(&target, options.apparent_size);
                         mtime = target.modified().ok();
                         if target.is_file() && target.nlink() > 1 {
                             linked = Some((target.dev(), target.ino()));
@@ -317,7 +321,7 @@ fn process_directory(
                     Err(_) => {
                         flags |= FLAG_BROKEN;
                         if let Ok(link) = entry.metadata() {
-                            size = link.len();
+                            (size, len) = sizes(&link, options.apparent_size);
                             mtime = link.modified().ok();
                         }
                     }
@@ -327,7 +331,7 @@ fn process_directory(
                 // the link itself, never with the size of its target.
                 match entry.metadata() {
                     Ok(meta) => {
-                        size = meta.len();
+                        (size, len) = sizes(&meta, options.apparent_size);
                         mtime = meta.modified().ok();
                     }
                     Err(err) => {
@@ -342,7 +346,7 @@ fn process_directory(
         } else {
             match entry.metadata() {
                 Ok(meta) => {
-                    size = meta.len();
+                    (size, len) = sizes(&meta, options.apparent_size);
                     mtime = meta.modified().ok();
                     if meta.is_file() && meta.nlink() > 1 {
                         linked = Some((meta.dev(), meta.ino()));
@@ -411,6 +415,7 @@ fn process_directory(
             is_dir,
             flags,
             size,
+            len,
             mtime,
             recurse,
         });
@@ -466,6 +471,17 @@ fn process_directory(
 
     let mut guard = tree.lock().expect("tree lock poisoned");
     guard.complete_dir(task.id);
+}
+
+/// `(size, len)` of an entry: `size` is what the totals count (allocated
+/// blocks unless `apparent` is set, like `du`), `len` the apparent length.
+fn sizes(meta: &fs::Metadata, apparent: bool) -> (u64, u64) {
+    let len = meta.len();
+    if apparent {
+        (len, len)
+    } else {
+        (meta.blocks() * 512, len)
+    }
 }
 
 /// Resolve a possibly relative path into an absolute one without requiring it

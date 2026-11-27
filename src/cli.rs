@@ -36,6 +36,11 @@ pub struct Cli {
     #[arg(long, value_name = "N")]
     pub max_depth: Option<u16>,
 
+    /// Report apparent file sizes instead of disk usage (like `du
+    /// --apparent-size`).
+    #[arg(long)]
+    pub apparent_size: bool,
+
     /// Skip hidden files and directories.
     #[arg(long)]
     pub no_hidden: bool,
@@ -158,6 +163,7 @@ impl Settings {
                 max_depth: cli.max_depth,
                 hidden: !cli.no_hidden,
                 jobs,
+                apparent_size: cli.apparent_size,
             },
             trash_dir,
             detect_duplicates: !cli.no_duplicates,

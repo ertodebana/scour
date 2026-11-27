@@ -19,7 +19,7 @@ use super::model::ScanTree;
 /// A set of files that are byte-for-byte identical.
 #[derive(Debug, Clone)]
 pub struct DuplicateGroup {
-    /// Size of every member in bytes.
+    /// Apparent length of every member in bytes.
     pub size: u64,
     /// Hex content hash shared by all members.
     pub hash: String,
@@ -70,11 +70,13 @@ pub fn collect_candidates(tree: &ScanTree) -> Vec<(u64, Vec<u32>)> {
         if node.is_dir || node.is_symlink() || node.is_hardlink() {
             continue;
         }
-        if node.size == 0 {
+        // Bucket by apparent length: disk usage differs between identical
+        // files (sparse files, compression, block size).
+        if node.len == 0 {
             // Zero byte files are trivially identical and not interesting.
             continue;
         }
-        by_size.entry(node.size).or_default().push(index as u32);
+        by_size.entry(node.len).or_default().push(index as u32);
     }
     let mut candidates: Vec<(u64, Vec<u32>)> = by_size
         .into_iter()

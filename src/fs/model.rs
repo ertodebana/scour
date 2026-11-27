@@ -42,6 +42,9 @@ pub struct Node {
     /// their contents. A directory's own entry size is never counted, both
     /// while scanning and in [`ScanTree::recompute`].
     pub size: u64,
+    /// Apparent length in bytes (`st_size`), independent of the size mode.
+    /// Duplicate detection compares files by this value.
+    pub len: u64,
     /// Number of regular files in this subtree (1 for a file node).
     pub file_count: u64,
     /// Number of descendant directories.
@@ -139,6 +142,7 @@ impl ScanTree {
             is_dir: true,
             flags: FLAG_ROOT,
             size: 0,
+            len: 0,
             file_count: 0,
             dir_count: 0,
             mtime: None,
@@ -256,6 +260,7 @@ impl ScanTree {
                 flags: child.flags,
                 // Directories start empty: only their contents count.
                 size: if is_dir { 0 } else { child.size },
+                len: child.len,
                 file_count: if is_dir { 0 } else { 1 },
                 dir_count: 0,
                 mtime: child.mtime,
@@ -378,7 +383,10 @@ pub struct NewChild {
     pub name: String,
     pub is_dir: bool,
     pub flags: u8,
+    /// Size counted in the totals (disk usage or apparent length).
     pub size: u64,
+    /// Apparent length in bytes.
+    pub len: u64,
     pub mtime: Option<SystemTime>,
     /// Whether the scanner will descend into this entry.
     pub recurse: bool,
@@ -400,6 +408,7 @@ mod tests {
                     is_dir: false,
                     flags: 0,
                     size: 10,
+                    len: 10,
                     mtime: None,
                     recurse: false,
                 },
@@ -408,6 +417,7 @@ mod tests {
                     is_dir: true,
                     flags: 0,
                     size: 0,
+                    len: 0,
                     mtime: None,
                     recurse: true,
                 },
@@ -428,6 +438,7 @@ mod tests {
                 is_dir: false,
                 flags: 0,
                 size: 5,
+                len: 5,
                 mtime: None,
                 recurse: false,
             }],
@@ -450,6 +461,7 @@ mod tests {
                 is_dir: false,
                 flags: 0,
                 size: 5,
+                len: 5,
                 mtime: None,
                 recurse: false,
             }],
@@ -474,6 +486,7 @@ mod tests {
                 is_dir: false,
                 flags: 0,
                 size: 5,
+                len: 5,
                 mtime: None,
                 recurse: false,
             }],
@@ -491,14 +504,14 @@ mod tests {
         let ids = tree.add_children(
             0,
             vec![
-                NewChild { name: "f".into(), is_dir: false, flags: 0, size: 7, mtime: None, recurse: false },
-                NewChild { name: "d".into(), is_dir: true, flags: 0, size: 4096, mtime: None, recurse: true },
-                NewChild { name: "p".into(), is_dir: true, flags: 0, size: 4096, mtime: None, recurse: false },
+                NewChild { name: "f".into(), is_dir: false, flags: 0, size: 7, len: 7, mtime: None, recurse: false },
+                NewChild { name: "d".into(), is_dir: true, flags: 0, size: 4096, len: 4096, mtime: None, recurse: true },
+                NewChild { name: "p".into(), is_dir: true, flags: 0, size: 4096, len: 4096, mtime: None, recurse: false },
             ],
         );
         tree.add_children(
             ids[1],
-            vec![NewChild { name: "g".into(), is_dir: false, flags: 0, size: 5, mtime: None, recurse: false }],
+            vec![NewChild { name: "g".into(), is_dir: false, flags: 0, size: 5, len: 5, mtime: None, recurse: false }],
         );
         tree.complete_dir(ids[1]);
         tree.complete_dir(0);
@@ -532,8 +545,8 @@ mod removal_tests {
         let ids = tree.add_children(
             0,
             vec![
-                NewChild { name: "big.bin".into(), is_dir: false, flags: 0, size: 500, mtime: None, recurse: false },
-                NewChild { name: "small.bin".into(), is_dir: false, flags: 0, size: 100, mtime: None, recurse: false },
+                NewChild { name: "big.bin".into(), is_dir: false, flags: 0, size: 500, len: 500, mtime: None, recurse: false },
+                NewChild { name: "small.bin".into(), is_dir: false, flags: 0, size: 100, len: 100, mtime: None, recurse: false },
             ],
         );
         tree.complete_dir(0);

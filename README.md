@@ -104,6 +104,7 @@ scour --help              full option list
 | `--follow-symlinks` | follow symlinks instead of recording them as leaf entries |
 | `--cross-device` | descend into directories on other filesystems |
 | `--no-hidden` | skip hidden files and directories |
+| `--apparent-size` | report apparent file sizes instead of disk usage (the default) |
 | `--no-duplicates` | skip the duplicate detection pass |
 | `--quick-hash` | hash only the head and tail of large files (faster, may produce false positives) |
 | `--trash-dir <DIR>` | where the reversible cleanup action puts entries |
