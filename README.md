@@ -167,7 +167,7 @@ Command line options always win over the configuration file.
 
 | Key | Action |
 | --- | --- |
-| `space` | mark the selected entry (or a whole duplicate group) |
+| `space` | mark the selected entry (on a duplicate group: every copy but the oldest) |
 | `x` | open the cleanup dialog for the marked entries |
 | `c` | clear all marks |
 | `r` | rescan the root |
@@ -201,9 +201,11 @@ changed with `--trash-dir` or in the configuration file.
 
 ## Duplicate detection
 
-Duplicate detection is a two stage process:
+Duplicate detection is opt-in: it runs when the duplicates view is first
+opened, or right after the scan with `--duplicates`. It is a two stage process:
 
-1. Every file is bucketed by its exact size. Groups with a single member are
+1. Every file is bucketed by its exact (apparent) length. Extra hard links of
+   an inode are the same file, not duplicates, and are skipped. Groups with a single member are
    discarded without touching the disk.
 2. The remaining candidates are read and hashed with BLAKE3 in parallel. Two
    files are reported as duplicates only when both their size *and* their
@@ -213,6 +215,10 @@ Filenames are never used to decide that two files are the same. With
 `--quick-hash` only the first and last megabyte of a file plus its exact length
 are hashed; that is much faster on very large files but carries a small risk of
 false positives, so it is opt-in.
+
+Cleanup never removes every copy of a duplicate group: marking a group leaves
+the oldest copy unmarked, and a cleanup that would remove all members is
+refused.
 
 ## Safety properties
 
