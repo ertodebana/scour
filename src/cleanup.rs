@@ -83,12 +83,9 @@ pub fn delete_permanently(paths: &[PathBuf]) -> CleanupOutcome {
     let mut outcome = CleanupOutcome::default();
     for path in paths {
         let size = path_size(path);
-        let result = if path.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
-        };
-        match result {
+        // symlink_metadata: a symlink to a directory is removed as a link,
+        // never treated as the directory it points at.
+        match remove_recursively(path) {
             Ok(()) => {
                 outcome.bytes += size;
                 outcome.handled.push(path.clone());
@@ -271,6 +268,21 @@ mod tests {
         let outcome = delete_permanently(&[nested.clone()]);
         assert_eq!(outcome.failed_count(), 0);
         assert!(!nested.exists());
+    }
+
+    #[test]
+    fn permanent_delete_of_a_dir_symlink_keeps_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"x").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let outcome = delete_permanently(&[link.clone()]);
+        assert_eq!(outcome.failed_count(), 0);
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(target.join("keep.txt").exists());
     }
 
     #[test]
