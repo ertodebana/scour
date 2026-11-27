@@ -121,22 +121,16 @@ pub fn run_scan(
 ) -> Arc<Mutex<ScanTree>> {
     let started = Instant::now();
 
-    {
-        let mut guard = tree.lock().expect("tree lock poisoned");
-        let root_meta = fs::symlink_metadata(&options.root).ok();
-        let root_dev = root_meta.as_ref().map(|m| m.dev());
-        if let Some(meta) = root_meta.as_ref() {
-            guard.nodes[0].mtime = meta.modified().ok();
-        }
-        let _ = root_dev;
+    let root_meta = fs::symlink_metadata(&options.root).ok();
+    let root_dev = root_meta.as_ref().map(|m| m.dev());
+    if let Some(meta) = root_meta {
+        tree.lock().expect("tree lock poisoned").nodes[0].mtime = meta.modified().ok();
     }
 
     let (tx, rx) = unbounded::<DirTask>();
     let pending = Arc::new(AtomicU64::new(1));
     // (dev, ino) of followed symlinked directories and hard-linked files.
     let visited = Arc::new(Mutex::new(HashSet::<(u64, u64)>::new()));
-
-    let root_dev = fs::symlink_metadata(&options.root).ok().map(|m| m.dev());
 
     let _ = tx.send(DirTask {
         id: 0,
@@ -303,8 +297,9 @@ fn process_directory(
         let mut size = 0u64;
         let mut len = 0u64;
         let mut mtime = None;
-        // (dev, ino) of a regular file with more than one hard link.
-        let mut linked: Option<(u64, u64)> = None;
+        // (dev, ino, nlink) of the entry, or of the target of a followed
+        // symlink; reused for the mount, loop and hard link checks.
+        let mut ident: Option<(u64, u64, u64)> = None;
 
         if file_type.is_symlink() {
             flags |= FLAG_SYMLINK;
@@ -314,9 +309,7 @@ fn process_directory(
                         is_dir = target.is_dir();
                         (size, len) = sizes(&target, options.apparent_size);
                         mtime = target.modified().ok();
-                        if target.is_file() && target.nlink() > 1 {
-                            linked = Some((target.dev(), target.ino()));
-                        }
+                        ident = Some((target.dev(), target.ino(), target.nlink()));
                     }
                     Err(_) => {
                         flags |= FLAG_BROKEN;
@@ -348,9 +341,7 @@ fn process_directory(
                 Ok(meta) => {
                     (size, len) = sizes(&meta, options.apparent_size);
                     mtime = meta.modified().ok();
-                    if meta.is_file() && meta.nlink() > 1 {
-                        linked = Some((meta.dev(), meta.ino()));
-                    }
+                    ident = Some((meta.dev(), meta.ino(), meta.nlink()));
                 }
                 Err(err) => {
                     progress.errors.fetch_add(1, Ordering::Relaxed);
@@ -370,12 +361,10 @@ fn process_directory(
 
         if is_dir {
             // Never leave the selected root unless explicitly allowed.
-            if let Some(root) = root_dev {
-                if let Ok(meta) = fs::metadata(&path) {
-                    if meta.dev() != root && !options.cross_devices {
-                        flags |= FLAG_MOUNT | FLAG_PARTIAL;
-                        recurse = false;
-                    }
+            if let (Some(root), Some((dev, _, _))) = (root_dev, ident) {
+                if dev != root && !options.cross_devices {
+                    flags |= FLAG_MOUNT | FLAG_PARTIAL;
+                    recurse = false;
                 }
             }
             if let Some(max_depth) = options.max_depth {
@@ -386,10 +375,9 @@ fn process_directory(
             }
             if flags & FLAG_SYMLINK != 0 && recurse {
                 // Guard against symlink loops when following links.
-                if let Ok(meta) = fs::metadata(&path) {
-                    let key = (meta.dev(), meta.ino());
+                if let Some((dev, ino, _)) = ident {
                     let mut seen = visited.lock().expect("visited lock poisoned");
-                    if !seen.insert(key) {
+                    if !seen.insert((dev, ino)) {
                         flags |= FLAG_BROKEN;
                         recurse = false;
                     }
@@ -397,9 +385,9 @@ fn process_directory(
             }
         }
 
-        if let Some(key) = linked {
+        if let (false, Some((dev, ino, nlink))) = (is_dir, ident) {
             // Count every inode once: later links are recorded with size 0.
-            if !visited.lock().expect("visited lock poisoned").insert(key) {
+            if nlink > 1 && !visited.lock().expect("visited lock poisoned").insert((dev, ino)) {
                 flags |= FLAG_HARDLINK;
                 size = 0;
             }
