@@ -1,0 +1,56 @@
+name: Bug report
+description: Something is wrong, slow or crashes
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. If SCOUR touched or deleted the **wrong file**, please use
+        [private vulnerability reporting](https://github.com/ertodebana/scour/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact command line and the keys you pressed. A script that builds the directory tree is ideal.
+      placeholder: |
+        1. scour ~/Downloads --duplicates
+        2. press 8, then space on the first group
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SCOUR version
+      description: Output of `scour --version` (or the commit hash).
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Distribution and kernel
+      placeholder: Fedora 44, kernel 7.3
+    validations:
+      required: true
+  - type: input
+    id: fs
+    attributes:
+      label: Filesystem
+      placeholder: ext4, btrfs, xfs, NFS, ...
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and size
+      placeholder: kitty 120x40, over SSH from ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Panic message or screenshot
+      render: text
