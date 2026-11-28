@@ -1,6 +1,38 @@
-# SCOUR
+<div align="center">
 
-**Find what's buried.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo.svg" alt="SCOUR — find what's buried" width="440">
+</picture>
+
+<p>
+  <a href="https://github.com/ertodebana/scour/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ertodebana/scour/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-E5B84B"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/rust-stable-9DB86A?logo=rust&logoColor=white">
+  <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-linux-1F2328?logo=linux&logoColor=white">
+  <img alt="Built with Ratatui" src="https://img.shields.io/badge/built%20with-ratatui-2E3440">
+</p>
+
+<p>
+  <a href="#installation">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#keyboard-shortcuts">Keys</a> ·
+  <a href="#the-cleanup-workflow">Cleanup</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+<img src="assets/demo.gif" alt="SCOUR scanning a directory, then showing largest files, duplicates, treemap and search" width="900">
+
+</div>
+
+## Why SCOUR
+
+| | |
+| --- | --- |
+| ⚡ **Fast** | Threaded scanner with live progress; cancel any time with `esc`. |
+| 🔍 **Investigative** | Largest, oldest, recent, empty, file types, duplicates and a treemap. |
+| 🛡️ **Safe** | Nothing is deleted without a confirmed dialog; trash is the default; the last copy of a duplicate is never removed. |
+| 🖥️ **Anywhere** | One static binary. Works the same over SSH as on a desktop. |
 
 SCOUR is a terminal disk explorer and filesystem analysis tool for Linux. It scans a
 directory tree, shows where the space actually went, and lets you hunt down
@@ -68,14 +100,14 @@ irreversible one.
 ### From source
 
 ```bash
-git clone https://example.com/scour.git
+git clone https://github.com/ertodebana/scour.git
 cd scour
 cargo build --release
 sudo install -m 0755 target/release/scour /usr/local/bin/scour
 ```
 
 The release profile is tuned (`lto`, `strip`, `opt-level = 3`), so the binary is
-small and quick to start. Rust 1.74 or newer is required.
+small and quick to start. A recent stable Rust toolchain is required.
 
 ### Verify the build
 
@@ -265,6 +297,13 @@ src/
     treemap.rs    squarified treemap layout
 ```
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) first; security problems go through
+[SECURITY.md](SECURITY.md), not public issues. Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
-MIT.
+[MIT](LICENSE).
